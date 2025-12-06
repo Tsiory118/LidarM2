@@ -1,0 +1,10 @@
+> python3 -m venv venv
+> source venv/bin/activate
+>  uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+ESP32 → FastAPI → ROS2 → PointCloud2 → RViz → Cartographie route 2D
+
+✔️ ESP32 VL53L5CX → JSON 8×8
+✔️ Serveur FastAPI
+✔️ Publication ROS2 : LaserScan + PointCloud2
+✔️ Cartographie RViz (topic /pointcloud_lidar)

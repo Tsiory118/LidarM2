@@ -3,72 +3,124 @@ from pydantic import BaseModel
 from typing import List
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import PointCloud2, PointField
+import struct
 import threading
+import subprocess
+import json
+import os
 from datetime import datetime
-from threading import Lock
 
+# ----- LANCEMENT AUTOMATIQUE RVIZ2 -----
+def launch_rviz():
+    try:
+        subprocess.Popen(["rviz2", "-d", "lidar_view.rviz"])
+        print("✔️ RViz2 lancé automatiquement")
+    except Exception as e:
+        print("❌ Impossible de lancer RViz2 :", e)
+
+# ----- FASTAPI -----
 app = FastAPI()
 
-# --- ROS2 setup ---
+# ----- ROS2 -----
 rclpy.init()
-node = Node("fastapi_lidar_publisher")
-publisher = node.create_publisher(LaserScan, '/scan', 10)
+node = Node("vl53_fastapi_node")
+pc_pub = node.create_publisher(PointCloud2, "/vl53_cloud", 10)
 
-def spin_ros():
+def ros_spin():
     rclpy.spin(node)
 
-ros_thread = threading.Thread(target=spin_ros, daemon=True)
-ros_thread.start()
+threading.Thread(target=ros_spin, daemon=True).start()
 
-# --- Stockage des données en mémoire ---
-data_lock = Lock()
-all_data = []          # Contient les dernières valeurs
-MAX_ENTRIES = 1000     # Nombre max de valeurs à garder en mémoire
-
-# --- Modèle Pydantic pour la matrice 8x8 ---
+# ----- MODELES -----
 class Measurement(BaseModel):
     distance_mm: int
     angle_deg: float
     height_m: float
 
 class LidarMatrix(BaseModel):
-    matrix: List[List[Measurement]]  # matrice 8x8
+    matrix: List[List[Measurement]]
     timestamp: str
 
-# --- Endpoint POST pour recevoir les données ---
-@app.post("/lidar")
-async def receive_lidar(data: LidarMatrix):
-    # Publier sur ROS2 : aplatir la matrice pour LaserScan
-    msg = LaserScan()
+
+# ----- GENERATION DU POINTCLOUD -----
+def create_pointcloud(matrix):
+    points = []
+    for i, row in enumerate(matrix):
+        for j, cell in enumerate(row):
+            dist_m = cell.distance_mm / 1000.0
+            x = j * 0.02
+            y = i * 0.02
+            z = dist_m
+            points.append((x, y, z))
+
+    msg = PointCloud2()
     msg.header.stamp = node.get_clock().now().to_msg()
     msg.header.frame_id = "lidar_frame"
-    msg.ranges = [float(cell.distance_mm) for row in data.matrix for cell in row]
-    publisher.publish(msg)
 
-    # Ajouter un timestamp détaillé pour chaque réception
-    now = datetime.now()
+    msg.height = 1
+    msg.width = len(points)
+
+    msg.fields = [
+        PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+        PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+        PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+    ]
+
+    msg.is_bigendian = False
+    msg.point_step = 12
+    msg.row_step = msg.point_step * msg.width
+    msg.is_dense = True
+
+    buffer = []
+    for p in points:
+        buffer.append(struct.pack("fff", *p))
+
+    msg.data = b"".join(buffer)
+    return msg
+
+
+# ----- ENREGISTREMENT AUTOMATIQUE DANS data.json -----
+
+DATAFILE = "data.json"
+
+# Créer fichier si existe pas
+if not os.path.exists(DATAFILE):
+    with open(DATAFILE, "w") as f:
+        json.dump({"data": []}, f)
+
+def save_data(entry):
+    with open(DATAFILE, "r") as f:
+        content = json.load(f)
+
+    content["data"].append(entry)
+
+    with open(DATAFILE, "w") as f:
+        json.dump(content, f, indent=2)
+
+
+# ----- API POST -----
+@app.post("/lidar")
+async def receive_lidar(data: LidarMatrix):
+
+    # Publier ROS2
+    cloud = create_pointcloud(data.matrix)
+    pc_pub.publish(cloud)
+
+    # Sauvegarder raw data
     entry = {
-        "matrix": [[{"distance_mm": cell.distance_mm,
-                     "angle_deg": cell.angle_deg,
-                     "height_m": cell.height_m} for cell in row] for row in data.matrix],
-        "date": now.strftime("%Y-%m-%d"),
-        "heure": now.strftime("%H"),
-        "minute": now.strftime("%M"),
-        "seconde": now.strftime("%S"),
-        "timestamp": data.timestamp
+        "timestamp": data.timestamp,
+        "matrix": [
+            [{"distance_mm": c.distance_mm, "angle_deg": c.angle_deg, "height_m": c.height_m}
+             for c in row]
+            for row in data.matrix
+        ],
+        "datetime": datetime.now().isoformat()
     }
+    save_data(entry)
 
-    # Ajouter en mémoire avec verrou
-    with data_lock:
-        all_data.append(entry)
-        if len(all_data) > MAX_ENTRIES:
-            all_data.pop(0)  # garder seulement les N dernières valeurs
+    return {"status": "ok", "saved": True}
 
-    return {"status": "ok", "received_entries": len(data.matrix)*len(data.matrix[0])}
 
-# --- Endpoint GET pour récupérer les données en temps réel ---
-@app.get("/lidar")
-async def get_lidar_data():
-    with data_lock:
-        return all_data
+# ----- Lancer RViz au démarrage -----
+launch_rviz()
