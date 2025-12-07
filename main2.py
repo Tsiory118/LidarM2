@@ -40,29 +40,32 @@ def plotting_thread():
     while True:
         matrix = queue.get()
 
-        # Convertir en matrice 8x8 de hauteurs
+        # --- S'assurer que la matrice est 8x8 ---
+        while len(matrix) < 8:
+            matrix.append([Measurement(distance_mm=0, angle_deg=0, height_m=0) for _ in range(8)])
+        for row in matrix:
+            while len(row) < 8:
+                row.append(Measurement(distance_mm=0, angle_deg=0, height_m=0))
+
+        # Convertir en matrice numpy 8x8
         Z = np.array([[c.distance_mm / 1000.0 for c in row] for row in matrix])
         rows, cols = Z.shape
         X, Y = np.meshgrid(np.arange(cols), np.arange(rows))
 
         ax.clear()
-
-        # --- SURFACE SANS COULEUR ---
         ax.plot_surface(
             X, Y, Z,
-            color="lightgray",   # couleur uniforme
-            edgecolor="black",   # lignes de maillage
+            color="lightgray",
+            edgecolor="black",
             linewidth=0.5,
             antialiased=True
         )
 
-        ax.set_title("Surface 3D dynamique (sans colormap)")
+        ax.set_title("Surface 3D dynamique (8x8 garanti)")
         ax.set_xlabel("Colonne")
         ax.set_ylabel("Ligne")
         ax.set_zlabel("Distance (m)")
         ax.set_zlim(0, max(1, Z.max() * 1.2))
-
-        # Vue similaire MATLAB
         ax.view_init(elev=35, azim=45)
 
         plt.draw()
@@ -76,7 +79,6 @@ threading.Thread(target=plotting_thread, daemon=True).start()
 # ==================================================
 def save_to_json(data: dict, filename="data.json"):
     if os.path.exists(filename):
-        # Charger le fichier existant
         with open(filename, "r") as f:
             try:
                 existing_data = json.load(f)
@@ -91,10 +93,12 @@ def save_to_json(data: dict, filename="data.json"):
         json.dump(existing_data, f, indent=4)
 
 def save_to_csv(matrix: List[List[Measurement]], timestamp: str, filename="data.csv"):
-    # Chaque ligne = timestamp + 8 colonnes de la matrice
     with open(filename, "a", newline="") as f:
         writer = csv.writer(f)
         for row in matrix:
+            # Remplir les colonnes manquantes pour CSV
+            while len(row) < 8:
+                row.append(Measurement(distance_mm=0, angle_deg=0, height_m=0))
             writer.writerow([timestamp] + [c.distance_mm for c in row])
 
 # ==================================================
@@ -102,10 +106,17 @@ def save_to_csv(matrix: List[List[Measurement]], timestamp: str, filename="data.
 # ==================================================
 @app.post("/lidar")
 async def receive_lidar(data: LidarMatrix):
+    # --- S'assurer que la matrice est 8x8 ---
+    while len(data.matrix) < 8:
+        data.matrix.append([Measurement(distance_mm=0, angle_deg=0, height_m=0) for _ in range(8)])
+    for row in data.matrix:
+        while len(row) < 8:
+            row.append(Measurement(distance_mm=0, angle_deg=0, height_m=0))
+
     # Ajouter à la queue pour affichage
     queue.put(data.matrix)
 
-    # Convertir les mesures en dict pour JSON
+    # Convertir en dict pour JSON
     matrix_dict = [
         [{"distance_mm": c.distance_mm, "angle_deg": c.angle_deg, "height_m": c.height_m} for c in row]
         for row in data.matrix
